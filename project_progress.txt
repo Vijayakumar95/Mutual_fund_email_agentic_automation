@@ -1,0 +1,102 @@
+# Project Progress: Autonomous Email Response System
+
+## Project Goal
+The overarching goal is to design and implement a robust AI-powered system for autonomous customer interaction within the mutual fund domain. This system aims to:
+1.  Analyze email content (structured and unstructured) to extract meaning and context.
+2.  Classify emails into specific categories relevant to the mutual fund business with high accuracy (98%+).
+3.  Extract key entities (investor details, transaction details, compliance info) and actionable points.
+4.  Automatically recommend or trigger actions based on extracted information.
+5.  Ensure scalability (200K+ emails daily, <5 min processing), compliance (SEBI, FATCA, AML, DPDPA, CCPA), and explainability.
+
+## Work Done So Far
+We have developed an initial agentic workflow, as seen in `email_agent.py`, which includes:
+*   **Agent State Definition:** `AgentState` to manage email ID, masked content, PII mappings, intent, extracted entities, and responses.
+*   **Intent Classification Node:** `classify_intent` uses a local LLM (Ollama's `gemma3:4b`) to categorize email intent.
+*   **Entity Extraction Node:** `extract_entities` uses the LLM to extract structured information based on a Pydantic model.
+*   **Response Generation Node:** `generate_response` crafts a preliminary response based on the classified intent and extracted entities.
+*   **Response Unmasking Node:** `unmask_response` replaces PII placeholders with original values for the final user-facing response.
+*   **LangGraph Workflow:** A defined graph connecting these nodes to process emails sequentially.
+*   **Data Handling:** Integration with `masked_emails_new.csv` and `pii_mappings_new.json` for masked email content and PII management.
+
+## Current Task: Justification of Routing Logic via Topic Discovery (Revised Embedding Approach)
+The current focus is to provide a data-driven justification for the email routing logic, ensuring high accuracy and alignment with actual customer request patterns. This involves:
+1.  **Data Preparation:** Using `masked_emails_new.csv`, cleaning and preprocessing text (lowercase, remove punctuation, stop words, lemmatization).
+2.  **Text Vectorization (Semantic Embeddings):** Converting email content into numerical vectors that capture semantic meaning. We are using a local Ollama embedding model (`nomic-embed-text`) for this step to bypass SSL certificate verification errors encountered with external models.
+3.  **Clustering with HDBSCAN:** Applying HDBSCAN to automatically discover natural clusters (topics) within the email data, identifying outliers.
+4.  **Topic Interpretation:** Using c-TF-IDF (via KeyBERT) to extract representative keywords for each discovered cluster, providing clear topic labels.
+
+## Analysis of Topic Discovery Results (Full Dataset)
+The `topic_analysis.py` script successfully ran on the full dataset, identifying 25 distinct clusters (including a noise cluster, -1). The extracted keywords for each cluster provide strong empirical evidence for refining our agent's routing logic. The `clustered_emails.csv` file has been saved for later analysis.
+
+**Key Findings:**
+*   **Well-Defined Topics:** Many clusters clearly correspond to the existing email categories, such as "Account Statement Requests," "Distributor Commissions and Payouts," "General Queries (Other)," "Redemption Requests," "Complaint Handling and Escalations," "KYC/Compliance Issues," "SIP Modifications," and "Fund Performance Queries."
+*   **Granularity within Categories:** For some categories (e.g., "Account Statement Requests," "Distributor Commissions and Payouts," "Complaint Handling and Escalations"), multiple clusters were identified. This suggests nuances in how users phrase these requests, which can be leveraged to create more robust intent definitions or even sub-intents if needed.
+*   **Noise/Outliers (Cluster -1):** A significant portion of emails fell into the noise cluster. These represent ambiguous or less common queries that might require a generic response or human intervention.
+
+**Implications for Agent Routing Logic:**
+This analysis provides a robust, data-driven blueprint for enhancing our agent's `classify_intent` node:
+1.  **Validated Intents:** The discovered clusters validate and refine the list of intents the agent should recognize. We have consolidated the 25 clusters into 8 core intents:
+    *   `account_statement_request`
+    *   `distributor_payout_query`
+    *   `general_inquiry` (including noise/outliers)
+    *   `redemption_request`
+    *   `complaint_escalation`
+    *   `kyc_compliance_issue`
+    *   `sip_modification`
+    *   `fund_performance_query`
+2.  **Refined Classification Prompts:** The top keywords from each cluster have been incorporated into the LLM prompts for intent classification in `classify_intent` to guide the LLM more accurately.
+3.  **Foundation for Specialized Agents/Tools:** Each validated intent now has a dedicated specialized agent node in `email_agent.py` responsible for handling specific actions and generating tailored responses. This ensures modularity and clear separation of concerns.
+4.  **Handling Ambiguity:** Emails classified as `general_inquiry` (including those previously in the noise cluster) are now explicitly routed to a `general_inquiry_node` for a generic response or potential human review.
+5.  **Explainability and Transparency:** The `classify_intent` node's output explicitly states the classified intent, providing transparency. The `project_progress.txt` documents the mapping from clusters to these new intents and the rationale behind the agent's routing decisions.
+
+## Agent Architecture and Human Approval
+
+**Number of Specialized Agents Created:**
+Based on the 8 consolidated intents, we have created **8 distinct specialized agent nodes** within the `email_agent.py` workflow:
+1.  `get_account_statement_node`
+2.  `handle_distributor_payout_node`
+3.  `general_inquiry_node`
+4.  `process_redemption_node`
+5.  `handle_complaint_node`
+6.  `update_kyc_node`
+7.  `modify_sip_node`
+8.  `get_fund_performance_node`
+
+**Agents More Important for Human Approval/Intervention:**
+To introduce human-in-the-loop for critical tasks, the `action_taken` and `response` for the following high-priority agents have been updated to explicitly indicate that human review or approval is required:
+
+*   **High Priority for Human Approval/Intervention:**
+    *   **`redemption_request`**: Involves direct financial transactions (fund withdrawal). Errors can have significant financial and customer satisfaction implications. **Requires human approval.**
+    *   **`complaint_escalation`**: Deals with customer dissatisfaction. Requires human empathy, nuanced understanding, and often involves investigation and personalized communication. **Requires human review/intervention.**
+    *   **`kyc_compliance_issue`**: Involves sensitive personal data and strict regulatory requirements (SEBI, FATCA, AML). Incorrect handling can lead to severe legal and compliance repercussions. **Requires human review and approval.**
+    *   **`distributor_payout_query`**: Relates to financial payouts and potential discrepancies for distributors, requiring careful verification and resolution. **Requires human review/intervention.**
+    *   **`general_inquiry`**: This agent handles broad queries and acts as a fallback for unclassifiable emails (including the noise cluster). Many of these will require human understanding, research, or personalized responses, making human intervention crucial for comprehensive coverage. **Requires human intervention/escalation.**
+
+*   **Lower Priority for Human Approval (potentially fully automated with robust validation):**
+    *   **`account_statement_request`**: Primarily an information retrieval task.
+    *   **`get_fund_performance_node`**: Also an information retrieval task.
+    *   **`sip_modification`**: While some simple SIP changes might be automated, significant modifications or complex scenarios could warrant human review.
+
+## Web Endpoint for Single Email Processing
+
+We have created a new Python script, `api_server.py`, which sets up a FastAPI application to expose a web endpoint for processing single incoming emails.
+
+**Endpoint Details:**
+*   **URL:** `/process_email`
+*   **Method:** `POST`
+*   **Request Body:** Accepts JSON with `email_content` (masked), `email_id` (optional, UUID generated if not provided), and `pii_mappings` (optional).
+*   **Response Body:** Returns JSON containing `email_id`, `classified_intent`, `extracted_entities`, `action_taken` (with human-in-the-loop indications), and `final_response` (unmasked).
+
+**How to Run the API Server:**
+To start the FastAPI server, execute the following command in your terminal:
+
+```bash
+chcp 65001 && set PYTHONIOENCODING=utf-8 && C:\Users\MJ665GV\Downloads\node-v22.17.0-win-x64\node-v22.17.0-win-x64\ML_CASE_STUDY\venv\Scripts\python.exe C:\Users\MJ665GV\Downloads\node-v22.17.0-win-x64\node-v22.17.0-win-x64\ML_CASE_STUDY\api_server.py
+```
+
+Once running, you can access the interactive API documentation (Swagger UI) at `http://127.0.0.1:8000/docs` to test the endpoint.
+
+## Next Steps
+1.  **Run the API Server:** Start the `api_server.py` as instructed above.
+2.  **Test the API Endpoint:** Use the Swagger UI or a tool like `curl` or Postman to send sample email requests to the `/process_email` endpoint and observe the responses, especially for the human-in-the-loop scenarios.
+3.  **Further Refinement (Optional):** Based on testing, further refine the prompts, add more sophisticated entity extraction for specific intents, or introduce more complex actions within specialized agent nodes. 
